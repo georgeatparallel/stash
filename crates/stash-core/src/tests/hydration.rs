@@ -717,6 +717,7 @@ impl AnySource for Tooled {
             dir,
             summary: "nodes".to_string(),
             failure: is_error.then_some(CallFailure::Flagged(BackendErrorKind::Other)),
+            laid: None,
         })
     }
 }
@@ -735,6 +736,7 @@ fn laid_out() -> CallFolder {
         ],
         summary: "2 nodes".to_string(),
         failure: None,
+        laid: None,
     }
 }
 

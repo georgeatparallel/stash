@@ -169,7 +169,18 @@ impl Gets for S3 { … }
 - A kind that calls tools implements `Invokes`, as `Mcp` does:
   `Invokes::tools` gives each descriptor and `Invokes::invoke` one answer.
   `Mounted` names the `_tools` files, makes the folder of each call (also a failed one), and ends a
-  call at `MAX_CALL_DURATION`.
+  call at `MAX_CALL_DURATION`. To give an answer files of its own, the kind
+  implements `Invokes::lay_out`. It gives `ProjectedRecord`s: a
+  `FileProjection`, as a search gives, and a `Presentation`. `Mounted` renders
+  each one in place of the `_tools_results/` folder
+  (`a_kinds_own_layout_takes_the_place_of_the_results_folder_and_keeps_the_summary`).
+  The presentation only chooses how the output of the call shows the file:
+  `Inline` prints it whole, `Preview` prints its path and preview, and
+  `Reference` counts it in its top folder
+  (`each_file_of_a_laid_out_call_prints_as_its_presentation_says_in_any_order`).
+  The mount places them as records: a record that it holds keeps its file, and
+  a kind with `get` refreshes them
+  (`a_laid_out_record_of_a_placed_record_takes_its_file_and_refreshes_as_a_record`).
 - **A memory kind returns `MemoryEntry`**, with its shared templates. Put what
   else the store keeps in `metadata`. Mark a kind `memory` in `sources!` only
   when it is the user's own memory: `attach` searches each such kind with the

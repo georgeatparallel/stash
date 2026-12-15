@@ -55,11 +55,16 @@ pub struct CallWritten {
     pub too_large: Vec<BackendFilePath>,
     /// The largest file that the mount saves, 25% of `cache_max_bytes`.
     pub max_file_bytes: usize,
+    /// The mount path of each record of a laid-out answer, in the order of
+    /// `CallFolder::laid`; `None` for a record that the mount did not place.
+    pub records: Vec<Option<StashFilePath>>,
 }
 
-/// Write a tool call's result under the source at `root`, as snapshots that no
-/// fetch can reproduce. Paths are relative to `root`. A file with a bad or
-/// taken path is skipped with a warning.
+/// Write a tool call's result under the source at `root`: its files as
+/// snapshots that no fetch can reproduce, and the records of a laid-out answer
+/// as records, which keep the path of a record already placed and refresh as
+/// any other. Paths are relative to `root`. A file with a bad or taken path is
+/// skipped with a warning.
 pub async fn write_call_result(
     sources: &[SourceSpec],
     files: &Mutex<Option<Index>>,
@@ -98,13 +103,46 @@ pub async fn write_call_result(
             _ => tracing::warn!("{root}: not placing {path:?}: the path is taken"),
         }
     }
+    let mut records = Vec::new();
+    for laid in folder.laid.iter().flatten() {
+        let entry = &laid.entry;
+        let bytes = entry
+            .content
+            .as_ref()
+            .map_or(0, |content| content.bytes.len());
+        let outcome = if bytes > max_file_bytes {
+            Placed::TooLarge
+        } else {
+            index.insert(&mut change, source, entry.clone(), now, wall)
+        };
+        records.push(match outcome {
+            Placed::At(placed_at) => {
+                placed.push(placed_at.clone());
+                Some(placed_at)
+            }
+            Placed::TooLarge => {
+                too_large.push(entry.path.clone());
+                None
+            }
+            other => {
+                tracing::warn!("{root}: not placing record {:?}: {other:?}", entry.id);
+                None
+            }
+        });
+    }
     write(index, dir, change).await?;
     // A file whose path held what someone else made is not on disk.
     placed.retain(|path| index.holds(path));
+    for record in &mut records {
+        if record.as_ref().is_some_and(|path| !index.holds(path)) {
+            *record = None;
+        }
+    }
     Ok(CallWritten {
         placed,
         too_large,
         max_file_bytes,
+        records,
     })
 }
 

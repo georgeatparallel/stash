@@ -16,13 +16,15 @@ use segments::Part;
 
 use crate::tool_result::METADATA_FILE;
 
-/// The most characters of a result's text that `tool call` prints.
-pub const INLINE_LIMIT: usize = 20_000;
+/// The most characters of a tool call's result that `stash tool call` prints:
+/// the text of its files, and for a laid-out answer, the text of its inline
+/// files and its preview lines together.
+pub const CALL_OUTPUT_BUDGET: usize = 20_000;
 
 /// The most characters of one file of a long result that print whole.
 pub const SMALL_BLOCK: usize = 2_000;
 
-/// The most characters that one file over [`INLINE_LIMIT`] prints: the start of
+/// The most characters that one file over [`CALL_OUTPUT_BUDGET`] prints: the start of
 /// the answer, or its view with rows cut, and its note. Each character stays in
 /// the context of the agent, and each later model call reads it again.
 const FILL_LIMIT: usize = 15_000;
@@ -59,12 +61,12 @@ pub fn error(text: &str) -> String {
 /// reports a failure, and [`FAILED`] for a failure that the tool flagged, whose
 /// files tell why. Then, for a partial answer, one note for each file that it
 /// cuts or leaves out. Then the text of each file, with JSON in its shorter
-/// view when it has one, when that is at most [`INLINE_LIMIT`] characters;
+/// view when it has one, when that is at most [`CALL_OUTPUT_BUDGET`] characters;
 /// else each small file whole and a preview of each other one. A file that is
 /// not text shows as one line with its size and path. Then a line for each JSON
 /// answer that has more pages.
 pub fn call_output(dir: &str, files: &[(&str, &[u8])], summary: &str, is_error: bool) -> String {
-    call_output_unsaved(dir, files, summary, is_error, Unsaved::default())
+    call_output_unsaved(dir, files, None, summary, is_error, Unsaved::default())
 }
 
 /// The files of a result that the mount did not save, by their name in the
@@ -76,31 +78,37 @@ pub struct Unsaved<'a> {
     pub max_file_bytes: usize,
 }
 
+/// A laid-out answer ([`crate::LaidOut`]), by the names of its files in the
+/// folder, and by how the output shows each one ([`crate::Presentation`]).
+#[derive(Clone, Debug, Default)]
+pub struct Laid<'a> {
+    /// The files whose whole text prints.
+    pub inline: Vec<&'a str>,
+    /// The files that print as one line, their name and their preview.
+    pub previews: Vec<(&'a str, &'a str)>,
+    /// The files that print only as their top folder, with its count.
+    pub references: Vec<&'a str>,
+}
+
 /// [`call_output`] of a result whose `unsaved` files are not on disk: the
 /// folder lines leave them out, a line for each says why, and no note tells
-/// the agent to read one.
+/// the agent to read one. For a `laid` answer, each file prints as its
+/// presentation says: whole, as a line of its name and preview, or as a count
+/// of its top folder.
 pub fn call_output_unsaved(
     dir: &str,
     files: &[(&str, &[u8])],
+    laid: Option<&Laid>,
     summary: &str,
     is_error: bool,
     unsaved: Unsaved,
 ) -> String {
     // A result that no file holds has no folder to open.
     let has_files = !files.is_empty();
-    let listing = format!(
-        "  {dir}/\n  {}\n",
-        files
-            .iter()
-            .map(|(name, _)| *name)
-            .filter(|name| !unsaved.names.contains(name))
-            .collect::<Vec<_>>()
-            .join("  ")
-    );
-    let files: Vec<&(&str, &[u8])> = files
-        .iter()
-        .filter(|(name, _)| *name != METADATA_FILE)
-        .collect();
+    let all = files;
+    let (printed, left_out_names) = printed_files(files, laid);
+    let files = printed;
+    let left_out = !left_out_names.is_empty();
     let mut lead = String::new();
     if files.is_empty() || summary.starts_with(summary::POSSIBLE_ERROR) {
         lead.push_str(summary);
@@ -164,13 +172,27 @@ pub fn call_output_unsaved(
         }
     }
     let mut header = String::new();
-    if body.chars().count() > INLINE_LIMIT {
+    if body.chars().count() > CALL_OUTPUT_BUDGET {
         let (cut, notes) = previews(&names, &texts, &wholes, &parts);
         body = cut;
         header = partial_header(&notes, unsaved.names);
     }
+    // One budget for what a laid-out answer prints: its inline files take
+    // what they need first, and its preview lines take the rest.
+    let listing = match laid {
+        Some(laid) => {
+            let left = CALL_OUTPUT_BUDGET.saturating_sub(body.chars().count());
+            laid_listing(dir, all, laid, unsaved.names, left)
+        }
+        None => listing(dir, all, &left_out_names, unsaved.names),
+    };
     let needs_folder = has_files
-        && (files.is_empty() || is_error || names.len() > 1 || not_text || !header.is_empty());
+        && (files.is_empty()
+            || is_error
+            || names.len() > 1
+            || not_text
+            || left_out
+            || !header.is_empty());
     let mut out = String::new();
     if needs_folder {
         out.push_str(&listing);
@@ -180,6 +202,124 @@ pub fn call_output_unsaved(
     out.push_str(&body);
     out.push_str(&paging_lines(&whole_parts));
     out
+}
+
+/// The files whose text a call prints: each but `call_metadata.json`, or only
+/// the inline files of a `laid` answer; and the names of the files that this
+/// leaves out.
+fn printed_files<'a, 'b>(
+    files: &'a [(&'b str, &'b [u8])],
+    laid: Option<&Laid>,
+) -> (Vec<&'a (&'b str, &'b [u8])>, Vec<&'b str>) {
+    let files = files.iter().filter(|(name, _)| *name != METADATA_FILE);
+    let prints = |name: &&str| laid.is_none_or(|laid| laid.inline.contains(name));
+    let printed = files.clone().filter(|(name, _)| prints(name)).collect();
+    let left_out = files
+        .map(|(name, _)| *name)
+        .filter(|name| !prints(name))
+        .collect();
+    (printed, left_out)
+}
+
+/// The folder lines of a `laid` answer: the folder, the name of each inline
+/// file and the count of each top folder of the referenced files, then one
+/// line for each preview file, its name and its preview cut to
+/// [`OVERFLOW_LINE_CHARS`]. The preview lines stop before they pass `budget`,
+/// what the inline files leave of [`CALL_OUTPUT_BUDGET`], and one line counts
+/// the files that they leave out by top folder.
+fn laid_listing(
+    dir: &str,
+    files: &[(&str, &[u8])],
+    laid: &Laid,
+    unsaved: &[&str],
+    budget: usize,
+) -> String {
+    let previewed = |name: &str| laid.previews.iter().any(|(file, _)| *file == name);
+    let named: Vec<(&str, &[u8])> = (files.iter())
+        .filter(|(name, _)| !previewed(name) && !unsaved.contains(name))
+        .copied()
+        .collect();
+    let mut out = match named.is_empty() {
+        true => format!("  {dir}/\n"),
+        false => listing(dir, &named, &laid.references, unsaved),
+    };
+    let mut spent = 0;
+    let mut left_out: Vec<&str> = Vec::new();
+    for (name, preview) in (laid.previews.iter()).filter(|(name, _)| !unsaved.contains(name)) {
+        let preview = preview.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = match preview.is_empty() {
+            true => format!("  {name}\n"),
+            false => format!("  {name}  {}\n", cut(&preview, OVERFLOW_LINE_CHARS)),
+        };
+        spent += line.chars().count();
+        if !left_out.is_empty() || spent > budget {
+            left_out.push(name);
+            continue;
+        }
+        out.push_str(&line);
+    }
+    if !left_out.is_empty() {
+        out.push_str(&format!(
+            "  {} more files, not shown here, are in: {}\n",
+            left_out.len(),
+            by_top_folder(&left_out).join("  ")
+        ));
+    }
+    out
+}
+
+/// Each top folder of `names` with its count, such as `issues/ (412 files)`,
+/// and the count of the names in no folder.
+fn by_top_folder(names: &[&str]) -> Vec<String> {
+    let mut folders: Vec<(&str, usize)> = Vec::new();
+    let mut loose = 0;
+    for name in names {
+        let Some((top, _)) = name.split_once('/') else {
+            loose += 1;
+            continue;
+        };
+        match folders.iter_mut().find(|(folder, _)| *folder == top) {
+            Some((_, count)) => *count += 1,
+            None => folders.push((top, 1)),
+        }
+    }
+    let mut groups: Vec<String> = (folders.into_iter())
+        .map(|(folder, count)| match count {
+            1 => format!("{folder}/ (1 file)"),
+            n => format!("{folder}/ ({n} files)"),
+        })
+        .collect();
+    if loose > 0 {
+        groups.push(format!("./ ({loose} files)"));
+    }
+    groups
+}
+
+/// The folder lines: the folder, then the name of each file that is on disk.
+/// The files that do not print show as their top folder, once, with its
+/// count, such as `nodes/ (50 files)`: a call can write many files, and each
+/// name stays in the context of the agent.
+fn listing(dir: &str, files: &[(&str, &[u8])], left_out: &[&str], unsaved: &[&str]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    let mut folders: Vec<(&str, usize)> = Vec::new();
+    for (name, _) in files.iter().filter(|(name, _)| !unsaved.contains(name)) {
+        let top = (left_out.contains(name))
+            .then(|| name.split_once('/').map(|(top, _)| top))
+            .flatten();
+        let Some(top) = top else {
+            names.push((*name).to_string());
+            continue;
+        };
+        match folders.iter_mut().find(|(folder, _)| *folder == top) {
+            Some((_, count)) => *count += 1,
+            None => folders.push((top, 1)),
+        }
+    }
+    names.extend(folders.into_iter().map(|(folder, count)| match count {
+        1 => format!("{folder}/ (1 file)"),
+        n => format!("{folder}/ ({n} files)"),
+    }));
+    format!("  {dir}/\n  {}\n", names.join("  "))
 }
 
 /// One line for each JSON answer of `parts` that has more pages.
@@ -355,7 +495,7 @@ fn partial_header(notes: &[(String, String)], unsaved: &[&str]) -> String {
 const HEADER_LINE: usize = 64;
 
 /// Over the limit: each small file whole and a preview of each other one,
-/// while the output stays within `INLINE_LIMIT`; then the names of the files
+/// while the output stays within `CALL_OUTPUT_BUDGET`; then the names of the files
 /// that did not fit. A large file shares the room that is left, less the small
 /// files after it, with the large files after it: JSON inside one string gets
 /// the view of that JSON (`json_in_a_string`), other JSON fills its share
@@ -371,7 +511,7 @@ fn previews(
     parts: &[Vec<Part>],
 ) -> (String, Vec<(String, String)>) {
     let small = |text: &str| text.chars().count() <= SMALL_BLOCK;
-    let limit = INLINE_LIMIT.saturating_sub(HEADER_LINE);
+    let limit = CALL_OUTPUT_BUDGET.saturating_sub(HEADER_LINE);
     let mut out = String::new();
     let mut notes: Vec<(String, String)> = Vec::new();
     let noted = |notes: &[(String, String)]| -> usize {

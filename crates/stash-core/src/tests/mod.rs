@@ -74,6 +74,7 @@ fn call_result(files: Vec<AdditionalFile>) -> stash_backend::CallFolder {
         files,
         summary: String::new(),
         failure: None,
+        laid: None,
     }
 }
 
@@ -950,6 +951,65 @@ async fn call_result_files_are_written_as_snapshots_under_their_source() {
         after_refresh,
         fetched + 2,
         "a refresh fetches the two records, and never a placed snapshot"
+    );
+}
+
+fn laid_record(id: &str, path: &str, bytes: &[u8]) -> stash_backend::LaidRecord {
+    let path = stash_path::BackendFilePath::parse(path).unwrap();
+    let entry = stash_backend::BackendEntry::new(id, path)
+        .with_content(stash_backend::Content::new(bytes.to_vec()));
+    stash_backend::LaidRecord {
+        entry,
+        presentation: stash_backend::Presentation::Reference,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_laid_out_record_of_a_placed_record_takes_its_file_and_refreshes_as_a_record() {
+    let fake = Arc::new(two_files());
+    let (served, _) = hydrated_with(
+        vec![mount(fake.clone())],
+        refreshing(Duration::from_secs(1)),
+    )
+    .await;
+    let mut folder = call_result(Vec::new());
+    folder.laid = Some(vec![
+        laid_record("mem-1", "elsewhere/notes.md", b"fresh"),
+        laid_record("mem-new", "found/new.md", b"new record"),
+    ]);
+
+    let written = crate::write_call_result(
+        &served.sources,
+        &served.files,
+        &served.dir,
+        &mn("memory"),
+        &folder,
+    )
+    .await
+    .unwrap();
+    let on_disk = served.read("memory/notes.md");
+    let fetched = fake.get_calls();
+    tokio::time::advance(Duration::from_secs(5)).await;
+    served.refresh().await;
+    let after_refresh = fake.get_calls();
+    served.stop().await;
+
+    let records: Vec<Option<String>> = (written.records.iter())
+        .map(|path| path.as_ref().map(ToString::to_string))
+        .collect();
+    assert_eq!(
+        records,
+        [
+            Some("memory/notes.md".to_string()),
+            Some("memory/found/new.md".to_string())
+        ],
+        "a record that the mount holds keeps its path"
+    );
+    assert_eq!(on_disk.as_deref(), Some(&b"fresh"[..]));
+    assert_eq!(
+        after_refresh,
+        fetched + 3,
+        "a refresh fetches the two hydrated records and the new one, as records"
     );
 }
 

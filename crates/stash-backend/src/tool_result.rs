@@ -20,11 +20,12 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 
 use crate::error::{BackendError, BackendErrorKind, Result};
-use crate::file_projection::{AdditionalFile, Timestamp};
-use crate::render::{content_id, file_stem};
+use crate::file_projection::{AdditionalFile, FileProjection, Timestamp};
+use crate::render::{content_id, entry, file_stem};
 use crate::shown::size;
 use crate::shown::summary::{self, Facts};
 use crate::tools::{ContentBlock, ToolOutput};
+use crate::types::BackendEntry;
 
 /// The folder under a source root that holds the results of its tool calls.
 pub const RESULTS_FOLDER: &str = "_tools_results";
@@ -41,10 +42,13 @@ impl CallFolder {
     /// except `call_metadata.json`, which Stash wrote about the call.
     pub fn content_bytes(&self) -> usize {
         let metadata = format!("{}/{METADATA_FILE}", self.dir);
-        self.files
-            .iter()
+        let records = (self.laid.iter().flatten())
+            .filter_map(|record| record.entry.content.as_ref())
+            .map(|content| content.bytes.len());
+        (self.files.iter())
             .filter(|file| file.path != metadata)
             .map(|file| file.bytes.len())
+            .chain(records)
             .sum()
     }
 
@@ -74,6 +78,85 @@ pub struct CallFolder {
     pub summary: String,
     /// Why the call failed. `None` for a call that worked.
     pub failure: Option<CallFailure>,
+    /// The records of an answer that the kind laid out ([`LaidOut`]), which
+    /// the mount places as records, not as snapshots. `None` for an answer in
+    /// the `_tools_results/` folder.
+    pub laid: Option<Vec<LaidRecord>>,
+}
+
+/// A tool's answer in the kind's own layout ([`Invokes::lay_out`](crate::Invokes::lay_out)).
+/// Each record becomes a file at its `dir()` and `file_name()` under the
+/// source root, as a record that a `get` of its source refreshes.
+pub struct LaidOut {
+    /// The folder under the source root that holds the files, which `stash
+    /// tool call` names.
+    pub dir: String,
+    pub records: Vec<ProjectedRecord>,
+}
+
+/// One record of a layout, and how the output of the call shows its file.
+pub struct ProjectedRecord {
+    pub projection: Box<dyn FileProjection>,
+    pub presentation: Presentation,
+}
+
+/// How the output of a tool call shows the file of one record. It changes
+/// only the output: each record is rendered and placed the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presentation {
+    /// The whole file, within the budget of the output.
+    Inline,
+    /// The path of the file and its preview, on one line.
+    Preview,
+    /// The path of the file, grouped by its top folder with a count.
+    Reference,
+}
+
+/// One record of a laid-out answer, as the mount places it.
+#[derive(Debug)]
+pub struct LaidRecord {
+    pub entry: BackendEntry,
+    pub presentation: Presentation,
+}
+
+impl CallFolder {
+    /// The folder of the same call with the records of `own`, when the kind
+    /// laid them out. The summary stays, because it tells the shape of the
+    /// answer. A layout that failed, or a record that could not render, keeps
+    /// this folder, so the agent still gets the answer.
+    pub(crate) fn laid_out(
+        self,
+        tool: &str,
+        own: Option<Result<LaidOut>>,
+        at: SystemTime,
+    ) -> CallFolder {
+        let Some(own) = own else {
+            return self;
+        };
+        let laid = own.and_then(|own| {
+            let laid = (own.records.iter())
+                .map(|record| {
+                    Ok(LaidRecord {
+                        entry: entry(record.projection.as_ref(), Timestamp(at))?,
+                        presentation: record.presentation,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok((own.dir, laid))
+        });
+        match laid {
+            Ok((dir, laid)) => CallFolder {
+                dir,
+                files: Vec::new(),
+                laid: Some(laid),
+                ..self
+            },
+            Err(error) => {
+                tracing::warn!("tool {tool}: the source could not lay out its answer: {error}");
+                self
+            }
+        }
+    }
 }
 
 /// Why a tool call failed.
@@ -143,6 +226,7 @@ pub fn project(call: &ToolCall, result: &Result<ToolOutput>) -> CallFolder {
         files: all,
         summary,
         failure,
+        laid: None,
     }
 }
 
@@ -554,6 +638,7 @@ mod tests {
             ],
             summary: String::new(),
             failure: None,
+            laid: None,
         };
 
         assert_eq!(folder.content_bytes(), 7);

@@ -6,8 +6,9 @@ use std::path::Path;
 use std::time::{Instant, SystemTime};
 
 use serde_json::Value;
-use stash_backend::{CallFailure, CallFolder, Capability, shown};
+use stash_backend::{CallFailure, CallFolder, Capability, Presentation, shown};
 use stash_core::{CallWritten, Index, MountDir, SourceSpec};
+use stash_path::MountRoot;
 use tokio::sync::Mutex;
 
 use crate::control::{CallResult, ToolInfo};
@@ -150,10 +151,10 @@ pub(crate) async fn call(
                 });
             }
         };
-    let total = folder.files.len();
+    let total = folder.files.len() + folder.laid.as_ref().map_or(0, Vec::len);
     let missing = total - written.placed.len();
     let result = CallResult {
-        shown: shown_of(&folder_dir, &folder, &written),
+        shown: shown_of(&folder_dir, &spec.root, &folder, &written),
         dir: folder_dir,
         files: (written.placed.iter())
             .map(|path| mount_point.join(path.to_string()).display().to_string())
@@ -175,25 +176,63 @@ pub(crate) async fn call(
 }
 
 /// What `tool call` prints of `folder`, whose files `written` placed.
-fn shown_of(dir: &str, folder: &CallFolder, written: &CallWritten) -> String {
+fn shown_of(dir: &str, root: &MountRoot, folder: &CallFolder, written: &CallWritten) -> String {
     let prefix = format!("{}/", folder.dir);
-    let files: Vec<(&str, &[u8])> = folder
-        .files
+    let name = |path: &'_ str| -> String { path.strip_prefix(&prefix).unwrap_or(path).to_string() };
+    let mut files: Vec<(String, &[u8])> = (folder.files.iter())
+        .map(|file| (name(&file.path), file.bytes.as_slice()))
+        .collect();
+    // A record keeps the path where the index placed it, which can differ from
+    // the path that the kind gave it.
+    let root = format!("{root}/");
+    let (mut inline, mut previews, mut references) = (Vec::new(), Vec::new(), Vec::new());
+    for (laid, placed) in folder.laid.iter().flatten().zip(&written.records) {
+        let Some(placed) = placed else { continue };
+        let placed = placed.to_string();
+        let file = name(placed.strip_prefix(&root).unwrap_or(&placed));
+        let bytes = laid
+            .entry
+            .content
+            .as_ref()
+            .map_or(&[][..], |content| &content.bytes[..]);
+        match laid.presentation {
+            Presentation::Inline => inline.push(file.clone()),
+            Presentation::Preview => {
+                previews.push((file.clone(), laid.entry.preview.clone().unwrap_or_default()));
+            }
+            Presentation::Reference => references.push(file.clone()),
+        }
+        files.push((file, bytes));
+    }
+    let files: Vec<(&str, &[u8])> = files
         .iter()
-        .map(|file| {
-            let name = file.path.strip_prefix(&prefix).unwrap_or(&file.path);
-            (name, file.bytes.as_slice())
-        })
+        .map(|(name, bytes)| (name.as_str(), *bytes))
         .collect();
-    let lost: Vec<String> = written.too_large.iter().map(ToString::to_string).collect();
-    let lost: Vec<&str> = (lost.iter())
-        .map(|path| path.strip_prefix(&prefix).unwrap_or(path))
+    let lost: Vec<String> = written
+        .too_large
+        .iter()
+        .map(|path| name(&path.to_string()))
         .collect();
+    let lost: Vec<&str> = lost.iter().map(String::as_str).collect();
     let unsaved = shown::Unsaved {
         names: &lost,
         max_file_bytes: written.max_file_bytes,
     };
-    shown::call_output_unsaved(dir, &files, &folder.summary, folder.is_error(), unsaved)
+    let laid = folder.laid.as_ref().map(|_| shown::Laid {
+        inline: inline.iter().map(String::as_str).collect(),
+        previews: (previews.iter())
+            .map(|(name, preview)| (name.as_str(), preview.as_str()))
+            .collect(),
+        references: references.iter().map(String::as_str).collect(),
+    });
+    shown::call_output_unsaved(
+        dir,
+        &files,
+        laid.as_ref(),
+        &folder.summary,
+        folder.is_error(),
+        unsaved,
+    )
 }
 
 /// The source named `name`. A source that the mount does not serve, because
@@ -221,8 +260,8 @@ mod tests {
 
     use serde_json::json;
     use stash_backend::{
-        AdditionalFile, AnySource, BackendError, BackendErrorKind, CallFolder, HydrationPlan,
-        ToolEntry,
+        AdditionalFile, AnySource, BackendEntry, BackendError, BackendErrorKind, BackendFilePath,
+        CallFolder, Content, HydrationPlan, LaidRecord, ToolEntry,
     };
     use stash_core::testing::Served;
     use stash_path::{MountRoot, PathSegment, StashDirPath};
@@ -264,32 +303,8 @@ mod tests {
             input: &Value,
             _at: SystemTime,
         ) -> stash_backend::Result<CallFolder> {
-            if tool == "escape" {
-                return Ok(CallFolder {
-                    dir: "_tools_results/escape/1".into(),
-                    files: vec![AdditionalFile {
-                        path: "../outside".into(),
-                        bytes: Vec::new(),
-                    }],
-                    summary: "done".into(),
-                    failure: None,
-                });
-            }
-            if tool == "fails" {
-                return Ok(CallFolder {
-                    dir: "_tools_results/fails/1".into(),
-                    files: Vec::new(),
-                    summary: "error: the tool failed".into(),
-                    failure: Some(CallFailure::Flagged(BackendErrorKind::Other)),
-                });
-            }
-            if tool == "times_out" {
-                return Ok(CallFolder {
-                    dir: "_tools_results/times_out/1".into(),
-                    files: Vec::new(),
-                    summary: "error: timed out".into(),
-                    failure: Some(CallFailure::Unanswered(no_answer())),
-                });
+            if let Some(folder) = no_content(tool) {
+                return Ok(folder);
             }
             if tool == "partial" {
                 let dir = "_tools_results/partial/1".to_string();
@@ -311,6 +326,7 @@ mod tests {
                     dir,
                     summary: "found 3 issues".to_string(),
                     failure: None,
+                    laid: None,
                 });
             }
             if tool == "text" {
@@ -329,6 +345,7 @@ mod tests {
                     dir,
                     summary: "found 3 issues: #7, #8, #9".to_string(),
                     failure: None,
+                    laid: None,
                 });
             }
             if tool == "big" {
@@ -341,6 +358,9 @@ mod tests {
                     bytes: Vec::new(),
                 });
                 return Ok(folder);
+            }
+            if tool == "laid" {
+                return Ok(laid_out_folder());
             }
             if tool != "search" {
                 return Err(
@@ -362,6 +382,7 @@ mod tests {
                 dir,
                 summary: "found 3".to_string(),
                 failure: None,
+                laid: None,
             })
         }
     }
@@ -395,6 +416,73 @@ mod tests {
             dir,
             summary: "line 1 of the result".to_string(),
             failure: None,
+            laid: None,
+        }
+    }
+
+    /// The result of a tool whose call writes no content: one that writes a
+    /// file outside its folder, one that the tool flags as failed, and one
+    /// that gets no answer.
+    fn no_content(tool: &str) -> Option<CallFolder> {
+        Some(match tool {
+            "escape" => CallFolder {
+                dir: "_tools_results/escape/1".into(),
+                files: vec![AdditionalFile {
+                    path: "../outside".into(),
+                    bytes: Vec::new(),
+                }],
+                summary: "done".into(),
+                failure: None,
+                laid: None,
+            },
+            "fails" => CallFolder {
+                dir: "_tools_results/fails/1".into(),
+                files: Vec::new(),
+                summary: "error: the tool failed".into(),
+                failure: Some(CallFailure::Flagged(BackendErrorKind::Other)),
+                laid: None,
+            },
+            "times_out" => CallFolder {
+                dir: "_tools_results/times_out/1".into(),
+                files: Vec::new(),
+                summary: "error: timed out".into(),
+                failure: Some(CallFailure::Unanswered(no_answer())),
+                laid: None,
+            },
+            _ => return None,
+        })
+    }
+
+    /// A result in the kind's own layout, which prints only its page.
+    fn laid_out_folder() -> CallFolder {
+        let laid = |id: &str, path: &str, bytes: &[u8], presentation: Presentation| {
+            let mut entry = BackendEntry::new(id, BackendFilePath::parse(path).unwrap())
+                .with_content(Content::new(bytes.to_vec()));
+            entry.preview = Some("the node".to_string());
+            LaidRecord {
+                entry,
+                presentation,
+            }
+        };
+        CallFolder {
+            dir: "graph".to_string(),
+            files: Vec::new(),
+            summary: "done".to_string(),
+            failure: None,
+            laid: Some(vec![
+                laid(
+                    "page",
+                    "graph/search/page.md",
+                    b"# the page",
+                    Presentation::Inline,
+                ),
+                laid(
+                    "node-a",
+                    "graph/nodes/a.md",
+                    b"# the node",
+                    Presentation::Reference,
+                ),
+            ]),
         }
     }
 
@@ -554,6 +642,33 @@ mod tests {
             called.content.surfaced_bytes,
             called.result.shown.len() as u64
         );
+    }
+
+    #[tokio::test]
+    async fn a_laid_out_result_prints_only_its_inline_files_and_writes_each_file() {
+        let served = served().await;
+
+        let called = call(
+            &served.sources,
+            &served.files,
+            &served.dir,
+            "team",
+            "issues",
+            "laid",
+            &json!({}),
+        )
+        .await
+        .unwrap();
+
+        let shown = &called.result.shown;
+        assert!(shown.contains("# the page"), "{shown}");
+        assert!(!shown.contains("# the node"), "{shown}");
+        assert!(shown.contains("nodes/ (1 file)"), "{shown}");
+        assert!(
+            !shown.contains("the node"),
+            "no preview prints next to a page: {shown}"
+        );
+        assert_eq!(called.result.files.len(), 2, "{:?}", called.result.files);
     }
 
     #[tokio::test]

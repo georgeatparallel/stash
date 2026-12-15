@@ -1,7 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
@@ -9,6 +9,7 @@ use crate::error::Result;
 use crate::events::{NoteCopy, TrajectoryBatch};
 use crate::file_projection::FileProjection;
 use crate::source::Source;
+use crate::tool_result::LaidOut;
 use crate::tools::{ToolDescriptor, ToolOutput};
 use crate::types::{BackendId, ListRequest, Page, Scored, SearchRequest};
 
@@ -186,6 +187,20 @@ pub trait Invokes: Source {
     /// after [`MAX_CALL_DURATION`], and makes the files of the answer or of
     /// the error.
     fn invoke(&self, tool: &str, input: &Value) -> impl Future<Output = Result<ToolOutput>> + Send;
+
+    /// The files of `output` in the kind's own layout, for a call of `tool`
+    /// with `input` at `at`. `None` keeps the `_tools_results/` folder.
+    /// `Mounted` asks only for an answer that the tool did not flag as failed,
+    /// and keeps the `_tools_results/` folder when this is an error.
+    fn lay_out(
+        &self,
+        _tool: &str,
+        _input: &Value,
+        _output: &ToolOutput,
+        _at: SystemTime,
+    ) -> Option<Result<LaidOut>> {
+        None
+    }
 }
 
 /// The longest that one tool call takes, the wait for a session and its
@@ -203,6 +218,7 @@ type DestinationFn<S> = fn(&<S as Source>::Config, WriteBack) -> Option<Vec<Stri
 type GroupingFn<S> = fn(&S) -> Grouping;
 type ToolsFn<S> = fn(&S) -> Vec<ToolDescriptor>;
 type InvokeFn<S> = for<'a> fn(&'a S, &'a str, &'a Value) -> BoxFuture<'a, ToolOutput>;
+type LayOutFn<S> = fn(&S, &str, &Value, &ToolOutput, SystemTime) -> Option<Result<LaidOut>>;
 type OffersFn<S> = fn(&S, Capability) -> bool;
 
 /// What a kind can do: one function pointer for each capability trait that it
@@ -220,6 +236,8 @@ pub struct CapabilitySet<S: Source> {
     pub(crate) invoke: Option<InvokeFn<S>>,
     /// Set with `invoke`.
     pub(crate) tools: Option<ToolsFn<S>>,
+    /// Set with `invoke`.
+    pub(crate) lay_out: Option<LayOutFn<S>>,
     /// Which of the others the running source does; `None` is all of them.
     pub(crate) offers: Option<OffersFn<S>>,
 }
@@ -241,6 +259,7 @@ impl<S: Source> CapabilitySet<S> {
             grouping: None,
             invoke: None,
             tools: None,
+            lay_out: None,
             offers: None,
         }
     }
@@ -285,6 +304,7 @@ impl<S: Source> CapabilitySet<S> {
     {
         self.invoke = Some(|source, tool, input| Box::pin(source.invoke(tool, input)));
         self.tools = Some(S::tools);
+        self.lay_out = Some(S::lay_out);
         self
     }
 
@@ -346,6 +366,7 @@ impl<S: Source> CapabilitySet<S> {
         if !keep(Capability::Invoke) {
             self.invoke = None;
             self.tools = None;
+            self.lay_out = None;
         }
     }
 }

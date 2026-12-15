@@ -337,7 +337,14 @@ impl<S: Source> AnySource for Mounted<S> {
                 input,
                 at,
             };
-            Ok(project(&call, &answer))
+            let folder = project(&call, &answer);
+            let own = match (&answer, self.capabilities.lay_out) {
+                (Ok(output), Some(lay_out)) if !output.is_error => {
+                    lay_out(&self.source, tool, input, output, at)
+                }
+                _ => None,
+            };
+            Ok(folder.laid_out(tool, own, at))
         })
         .await
     }
@@ -522,15 +529,46 @@ mod tests {
             vec![serde_json::from_value(serde_json::json!({ "name": name })).unwrap()]
         }
 
-        async fn invoke(&self, _tool: &str, _input: &Value) -> Result<ToolOutput> {
+        /// The tool `laid_failed` says that its call failed.
+        async fn invoke(&self, tool: &str, _input: &Value) -> Result<ToolOutput> {
             self.call()?;
             if self.stalls {
                 std::future::pending::<()>().await;
             }
             Ok(serde_json::from_value(serde_json::json!({
-                "content": [{ "type": "text", "text": "done" }]
+                "content": [{ "type": "text", "text": "done" }],
+                "isError": tool == "laid_failed"
             }))
             .unwrap())
+        }
+
+        /// The tools `laid`, `laid_failed`, and `laid_records` have their own
+        /// layout, and `unlaid` fails to lay out.
+        fn lay_out(
+            &self,
+            tool: &str,
+            _input: &Value,
+            _output: &ToolOutput,
+            _at: SystemTime,
+        ) -> Option<Result<crate::LaidOut>> {
+            match tool {
+                "laid" | "laid_failed" => Some(Ok(crate::LaidOut {
+                    dir: "team".to_string(),
+                    records: vec![crate::ProjectedRecord {
+                        projection: Box::new(release_notes()),
+                        presentation: crate::Presentation::Inline,
+                    }],
+                })),
+                "laid_records" => Some(Ok(crate::LaidOut {
+                    dir: "team".to_string(),
+                    records: vec![crate::ProjectedRecord {
+                        projection: Box::new(release_notes()),
+                        presentation: crate::Presentation::Preview,
+                    }],
+                })),
+                "unlaid" => Some(Err(BackendError::malformed("no layout"))),
+                _ => None,
+            }
         }
     }
 
@@ -838,6 +876,111 @@ mod tests {
             folder.dir
         );
         assert_eq!(folder.summary, "done");
+        assert!(!folder.is_error());
+    }
+
+    #[tokio::test]
+    async fn a_kinds_own_layout_takes_the_place_of_the_results_folder_and_keeps_the_summary() {
+        let source = mounted(Notes {
+            tool: Some("laid"),
+            ..Notes::default()
+        });
+
+        let folder = source
+            .invoke("laid", &Value::Null, SystemTime::UNIX_EPOCH)
+            .await
+            .unwrap();
+
+        assert_eq!(folder.dir, "team");
+        assert!(
+            folder.files.is_empty(),
+            "no `_tools_results/` file: {:?}",
+            folder.files
+        );
+        let [record] = folder.laid.as_deref().expect("the records of the layout") else {
+            panic!("one record: {:?}", folder.laid);
+        };
+        assert_eq!(record.presentation, crate::Presentation::Inline);
+        assert_eq!(
+            record.entry.id,
+            BackendId::from("note-release-1"),
+            "the record keeps its id"
+        );
+        assert_eq!(
+            record.entry.path.to_string(),
+            "team/news/2026-10-14__release-notes.md"
+        );
+        let body = &record.entry.content.as_ref().expect("its content").bytes;
+        let body = std::str::from_utf8(body).unwrap();
+        assert!(
+            body.contains("Rust 1.98 shipped."),
+            "Mounted renders the record: {body}"
+        );
+        assert_eq!(folder.summary, "done");
+        assert!(!folder.is_error());
+    }
+
+    #[tokio::test]
+    async fn a_record_of_a_layout_carries_its_preview_for_the_output_of_the_call() {
+        let source = mounted(Notes {
+            tool: Some("laid_records"),
+            ..Notes::default()
+        });
+
+        let folder = source
+            .invoke("laid_records", &Value::Null, SystemTime::UNIX_EPOCH)
+            .await
+            .unwrap();
+
+        let [record] = folder.laid.as_deref().expect("the records of the layout") else {
+            panic!("one record: {:?}", folder.laid);
+        };
+        assert_eq!(record.presentation, crate::Presentation::Preview);
+        let preview = record.entry.preview.as_deref().unwrap_or_default();
+        assert!(
+            preview.contains("Rust 1.98 shipped."),
+            "the preview template of the record: {preview}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_the_tool_flags_as_failed_keeps_the_results_folder() {
+        let source = mounted(Notes {
+            tool: Some("laid_failed"),
+            ..Notes::default()
+        });
+
+        let folder = source
+            .invoke("laid_failed", &Value::Null, SystemTime::UNIX_EPOCH)
+            .await
+            .unwrap();
+
+        assert!(
+            folder.dir.starts_with("_tools_results/laid_failed/"),
+            "the folder keeps what the tool sent: {}",
+            folder.dir
+        );
+        assert!(folder.is_error());
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_the_kind_cannot_lay_out_keeps_the_results_folder() {
+        let source = mounted(Notes {
+            tool: Some("unlaid"),
+            ..Notes::default()
+        });
+
+        let folder = source
+            .invoke("unlaid", &Value::Null, SystemTime::UNIX_EPOCH)
+            .await
+            .unwrap();
+
+        assert!(
+            folder.dir.starts_with("_tools_results/unlaid/"),
+            "the agent still gets the answer: {}",
+            folder.dir
+        );
+        assert!(folder.laid.is_none());
         assert!(!folder.is_error());
     }
 

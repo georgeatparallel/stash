@@ -135,7 +135,7 @@ fn a_text_result_under_the_limit_prints_its_text_and_each_file_of_several_names_
 
 #[test]
 fn a_result_over_the_limit_prints_a_preview_of_each_large_file() {
-    let long = "x".repeat(INLINE_LIMIT + 1);
+    let long = "x".repeat(CALL_OUTPUT_BUDGET + 1);
     let over = folder(&[("content/1.txt", &long)]);
     let preview = printed(&over, false);
     assert!(
@@ -145,7 +145,7 @@ fn a_result_over_the_limit_prints_a_preview_of_each_large_file() {
         "over the limit, one file prints its preview, under a note that names the file: {preview}"
     );
 
-    let at = "é".repeat(INLINE_LIMIT - 1);
+    let at = "é".repeat(CALL_OUTPUT_BUDGET - 1);
     let at_limit = folder(&[("content/1.txt", &at)]);
     assert_eq!(
         printed(&at_limit, false),
@@ -167,7 +167,7 @@ fn a_result_over_the_limit_prints_a_preview_of_each_large_file() {
         "over the limit, a small block prints whole, and a large one fills the room: {shown}"
     );
     assert!(
-        shown.chars().count() <= INLINE_LIMIT,
+        shown.chars().count() <= CALL_OUTPUT_BUDGET,
         "{}",
         shown.chars().count()
     );
@@ -296,7 +296,7 @@ fn many_blocks_over_the_limit_print_at_most_the_limit_and_name_the_rest() {
     let printed = printed(&many, false);
 
     assert!(
-        printed.chars().count() <= INLINE_LIMIT + 1_000,
+        printed.chars().count() <= CALL_OUTPUT_BUDGET + 1_000,
         "{} characters",
         printed.chars().count()
     );
@@ -504,7 +504,7 @@ fn what_the_agent_sees_of_each_shape_of_answer() {
             None => {
                 assert!(seen.contains("more records of tickets\n"), "{name}: {seen}");
                 assert!(seen.contains("[partial view, the whole answer"), "{name}");
-                assert!(seen.chars().count() <= INLINE_LIMIT, "{name}");
+                assert!(seen.chars().count() <= CALL_OUTPUT_BUDGET, "{name}");
             }
         }
     }
@@ -668,7 +668,7 @@ proptest! {
             .filter(|line| !line.starts_with("[this answer has more pages"))
             .map(|line| line.chars().count())
             .sum();
-        prop_assert!(printed <= "line\n".len() + INLINE_LIMIT + NOT_SHOWN_LINE, "{printed}");
+        prop_assert!(printed <= "line\n".len() + CALL_OUTPUT_BUDGET + NOT_SHOWN_LINE, "{printed}");
         let control = out
             .chars()
             .find(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'));
@@ -722,7 +722,7 @@ fn a_text_with_json_over_the_limit_keeps_its_title_and_says_which_lines_to_searc
         "{shown}"
     );
     assert!(
-        shown.chars().count() <= INLINE_LIMIT,
+        shown.chars().count() <= CALL_OUTPUT_BUDGET,
         "{}",
         shown.chars().count()
     );
@@ -778,7 +778,7 @@ fn an_unsaved_file_is_left_out_of_the_folder_line_and_no_note_tells_the_agent_to
         max_file_bytes: 64,
     };
 
-    let out = call_output_unsaved(DIR, &files, "line", false, unsaved);
+    let out = call_output_unsaved(DIR, &files, None, "line", false, unsaved);
 
     assert!(
         out.starts_with(&format!(
@@ -909,7 +909,7 @@ fn large_files_share_the_room_that_is_left() {
     let shown = printed(&files, false);
 
     assert!(
-        shown.chars().count() <= INLINE_LIMIT,
+        shown.chars().count() <= CALL_OUTPUT_BUDGET,
         "{}",
         shown.chars().count()
     );
@@ -1015,7 +1015,7 @@ fn json_in_a_string_over_the_limit_prints_as_its_view_with_a_jq_path_into_the_st
         "the members next to the string are shown: {shown}"
     );
     assert!(
-        shown.chars().count() <= INLINE_LIMIT,
+        shown.chars().count() <= CALL_OUTPUT_BUDGET,
         "{}",
         shown.chars().count()
     );
@@ -1063,7 +1063,7 @@ fn json_in_a_string_with_no_table_gets_the_card_of_its_records() {
 #[test]
 fn json_in_a_string_whose_view_fits_whole_still_says_the_view_is_partial() {
     let text = in_a_string(&tickets(250));
-    assert!(text.chars().count() > INLINE_LIMIT);
+    assert!(text.chars().count() > CALL_OUTPUT_BUDGET);
     let files = folder(&[("content/1.json", &text)]);
 
     let shown = printed(&files, false);
@@ -1205,7 +1205,7 @@ fn json_after_a_title_far_over_the_limit_is_cut_and_searched_by_its_lines() {
     assert!(shown.contains(" more records of tickets\n"), "{shown}");
     assert!(shown.contains("sed -n '2,"), "{shown}");
     assert!(
-        shown.chars().count() <= INLINE_LIMIT,
+        shown.chars().count() <= CALL_OUTPUT_BUDGET,
         "{}",
         shown.chars().count()
     );
@@ -1227,7 +1227,7 @@ fn a_small_file_after_a_large_one_still_prints_whole() {
     );
     assert!(!shown.contains("more files"), "{shown}");
     assert!(
-        shown.chars().count() <= INLINE_LIMIT,
+        shown.chars().count() <= CALL_OUTPUT_BUDGET,
         "{}",
         shown.chars().count()
     );
@@ -1316,4 +1316,195 @@ fn a_long_path_or_a_long_json_key_still_prints_the_start_of_a_long_text() {
         assert!(shown.contains("[partial view"), "{shown}");
         assert!(shown.chars().count() <= 20_000, "{}", shown.chars().count());
     }
+}
+
+#[test]
+fn a_laid_out_call_prints_its_inline_file_whole_and_counts_each_referenced_folder() {
+    let files: [(&str, &[u8]); 4] = [
+        ("search/page.md", b"# the page"),
+        ("nodes/rule/a.md", b"# node a"),
+        ("nodes/glueTable/b.md", b"# node b"),
+        ("extra.md", b"# extra"),
+    ];
+    let laid = Laid {
+        inline: vec!["search/page.md"],
+        previews: Vec::new(),
+        references: vec!["nodes/rule/a.md", "nodes/glueTable/b.md", "extra.md"],
+    };
+
+    let shown = call_output_unsaved(
+        "/m/graph",
+        &files,
+        Some(&laid),
+        "done",
+        false,
+        Unsaved::default(),
+    );
+
+    assert!(
+        shown.starts_with("  /m/graph/\n  search/page.md  extra.md  nodes/ (2 files)\n"),
+        "the folder lines name the shown file, then each other top folder: {shown}"
+    );
+    assert!(shown.contains("# the page"), "{shown}");
+    assert!(
+        !shown.contains("node a"),
+        "the page names the records, so no preview prints: {shown}"
+    );
+}
+
+#[test]
+fn a_laid_out_call_prints_a_line_of_each_preview_file_and_its_preview() {
+    let files: [(&str, &[u8]); 2] = [
+        ("runbooks/deploy.md", b"# Deploy\n\nthe whole runbook"),
+        ("runbooks/rollback.md", b"# Rollback\n\nthe whole runbook"),
+    ];
+    let laid = Laid {
+        inline: Vec::new(),
+        previews: vec![
+            ("runbooks/deploy.md", "Deploy runbook\n12 KB"),
+            ("runbooks/rollback.md", "Rollback steps"),
+        ],
+        references: Vec::new(),
+    };
+
+    let shown = call_output_unsaved(
+        "/m/s3",
+        &files,
+        Some(&laid),
+        "2 objects",
+        false,
+        Unsaved::default(),
+    );
+
+    assert!(
+        shown.starts_with(
+            "  /m/s3/\n  runbooks/deploy.md  Deploy runbook 12 KB\n  runbooks/rollback.md  Rollback steps\n"
+        ),
+        "each file prints as one line, its name and its preview: {shown}"
+    );
+    assert!(
+        !shown.contains("the whole runbook"),
+        "no file prints whole: {shown}"
+    );
+}
+
+#[test]
+fn each_file_of_a_laid_out_call_prints_as_its_presentation_says_in_any_order() {
+    let files: [(&str, &[u8]); 3] = [
+        ("nodes/a.md", b"# node a"),
+        ("objects/deploy.md", b"# the whole runbook"),
+        ("search/page.md", b"# the page"),
+    ];
+    let laid = Laid {
+        inline: vec!["search/page.md"],
+        previews: vec![("objects/deploy.md", "Deploy runbook")],
+        references: vec!["nodes/a.md"],
+    };
+
+    let shown = call_output_unsaved(
+        "/m/x",
+        &files,
+        Some(&laid),
+        "done",
+        false,
+        Unsaved::default(),
+    );
+
+    assert!(
+        shown.contains("# the page"),
+        "the inline file prints whole, though it comes last: {shown}"
+    );
+    assert!(
+        shown.contains("  objects/deploy.md  Deploy runbook\n"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("the whole runbook"),
+        "a preview file does not print whole: {shown}"
+    );
+    assert!(shown.contains("nodes/ (1 file)"), "{shown}");
+    assert!(!shown.contains("# node a"), "{shown}");
+}
+
+#[test]
+fn preview_lines_stop_at_the_budget_of_the_output_and_count_the_rest_by_folder() {
+    let names: Vec<String> = (1..=300).map(|n| format!("issues/{n:03}.md")).collect();
+    let preview = "x".repeat(OVERFLOW_LINE_CHARS);
+    let files: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|name| (name.as_str(), &b"body"[..]))
+        .collect();
+    let laid = Laid {
+        inline: Vec::new(),
+        previews: names
+            .iter()
+            .map(|name| (name.as_str(), preview.as_str()))
+            .collect(),
+        references: Vec::new(),
+    };
+
+    let shown = call_output_unsaved(
+        "/m/gh",
+        &files,
+        Some(&laid),
+        "300 issues",
+        false,
+        Unsaved::default(),
+    );
+
+    assert!(
+        shown.contains("  issues/001.md  xxx"),
+        "the first files print: {shown}"
+    );
+    assert!(!shown.contains("issues/300.md"), "the last ones do not");
+    assert!(
+        shown.chars().count() < CALL_OUTPUT_BUDGET + 1_000,
+        "the output stays near the budget: {}",
+        shown.chars().count()
+    );
+    let tail = shown
+        .lines()
+        .find(|line| line.contains("more files, not shown here"))
+        .unwrap();
+    assert!(
+        tail.contains("issues/ ("),
+        "the rest are counted by folder: {tail}"
+    );
+}
+
+#[test]
+fn the_inline_files_and_the_preview_lines_of_a_laid_out_call_share_one_budget() {
+    let page = "p".repeat(15_000);
+    let names: Vec<String> = (1..=100).map(|n| format!("objects/{n:03}.md")).collect();
+    let preview = "x".repeat(OVERFLOW_LINE_CHARS);
+    let mut files: Vec<(&str, &[u8])> = vec![("page.md", page.as_bytes())];
+    files.extend(names.iter().map(|name| (name.as_str(), &b"body"[..])));
+    let laid = Laid {
+        inline: vec!["page.md"],
+        previews: names
+            .iter()
+            .map(|name| (name.as_str(), preview.as_str()))
+            .collect(),
+        references: Vec::new(),
+    };
+
+    let shown = call_output_unsaved(
+        "/m/x",
+        &files,
+        Some(&laid),
+        "done",
+        false,
+        Unsaved::default(),
+    );
+
+    assert!(shown.contains(&page), "the inline page prints whole first");
+    assert!(
+        shown.chars().count() < CALL_OUTPUT_BUDGET + 1_000,
+        "the page and the previews stay within one budget: {}",
+        shown.chars().count()
+    );
+    assert!(
+        shown.contains("more files, not shown here"),
+        "the previews take only what is left"
+    );
 }

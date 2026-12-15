@@ -86,7 +86,9 @@ pub use retry::ATTEMPT_TIMEOUT;
 pub use source::{SharedClients, Source};
 pub use tier::{Tier, tier_of};
 pub use tool_call::{ToolCall, ToolUse, tool_uses};
-pub use tool_result::{CallFailure, CallFolder, RESULTS_FOLDER};
+pub use tool_result::{
+    CallFailure, CallFolder, LaidOut, LaidRecord, Presentation, ProjectedRecord, RESULTS_FOLDER,
+};
 pub use tools::{ContentBlock, TOOLS_FOLDER, ToolDescriptor, ToolEntry, ToolOutput};
 pub use types::{
     BackendEntry, BackendId, Content, Cursor, FilterOp, FilterValue, ListRequest, MetadataFilter,

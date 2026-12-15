@@ -90,7 +90,7 @@ async fn fetch(spec: &SourceSpec, issues: &mut Vec<HydrationIssue>) -> Fetched {
                     }
                 }
             }),
-            Step::Invoke { tool, input } => invoke(spec, tool, input, &mut got.files).await,
+            Step::Invoke { tool, input } => invoke(spec, tool, input, &mut got).await,
         };
         if let Err(error) = done {
             // sources::search logs a failed search; log the other steps here.
@@ -113,14 +113,15 @@ async fn fetch(spec: &SourceSpec, issues: &mut Vec<HydrationIssue>) -> Fetched {
     got
 }
 
-/// Call `tool`, and add the files of its result to `files`, also when the
-/// result is an error. A tool that the source does not list as read-only is
-/// not called, because a plan runs at each start.
+/// Call `tool`, and add the files of its result to `got`, also when the
+/// result is an error: the records of a laid-out answer as records, and each
+/// other file as a tool file. A tool that the source does not list as
+/// read-only is not called, because a plan runs at each start.
 async fn invoke(
     spec: &SourceSpec,
     tool: &str,
     input: &serde_json::Value,
-    files: &mut Vec<(BackendFilePath, Arc<[u8]>)>,
+    got: &mut Fetched,
 ) -> Result<(), BackendError> {
     if !spec
         .source
@@ -139,7 +140,9 @@ async fn invoke(
         tracing::warn!("{}: tool {tool} got no answer: {error}", spec.root);
     }
     let failed = folder.is_error().then(|| folder.summary.clone());
-    files.extend(folder_files(&spec.root, &folder));
+    got.files.extend(folder_files(&spec.root, &folder));
+    let records = folder.laid.into_iter().flatten();
+    got.records.extend(records.map(|record| record.entry));
     match failed {
         Some(summary) => Err(BackendError::other().with_code(summary)),
         None => Ok(()),

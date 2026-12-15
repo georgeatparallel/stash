@@ -408,7 +408,7 @@ fn a_result_of_several_files_prints_files_under_2k_characters_whole_and_stays_un
     );
     assert!(out.text.contains("content/3.md:\n[preview"), "{}", out.text);
     assert!(!out.text.contains(&big), "a long file prints a preview");
-    // The output after the listing stays within INLINE_LIMIT, 20,000 characters.
+    // The output after the listing stays within CALL_OUTPUT_BUDGET, 20,000 characters.
     assert!(
         out.text.chars().count() < 21_000,
         "{} characters",

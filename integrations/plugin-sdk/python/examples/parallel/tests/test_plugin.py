@@ -43,6 +43,17 @@ class PluginTest(unittest.TestCase):
             with self.subTest(settings=settings):
                 self.assertEqual(init(**settings)["error"]["data"]["kind"], "validation")
 
+    def test_search_defaults_to_three_pages(self):
+        init()
+        self.research.return_value = ({"results": []}, {"results": []})
+        rpc("search", query="red fox")
+        self.research.assert_called_once_with("red fox", 3, "test-key")
+
+    def test_refresh_rejects_a_different_page(self):
+        init()
+        self.refresh.return_value = {"results": [page(OTHER)]}
+        self.assertEqual(rpc("get", id=URL)["error"]["data"]["kind"], "other")
+
     def test_validation_occurs_before_network_access(self):
         init()
         for invalid in ("file:///tmp/test", "https://name:pw@example.org", URL + "#anchor"):

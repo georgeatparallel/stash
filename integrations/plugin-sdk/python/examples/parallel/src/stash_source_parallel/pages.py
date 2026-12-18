@@ -3,7 +3,7 @@
 import hashlib
 import re
 from collections.abc import Iterator
-from urllib.parse import urldefrag, urlsplit
+from urllib.parse import urlsplit
 
 from stash_plugin import Record
 
@@ -18,7 +18,7 @@ def page_id(url: object) -> str:
         parsed = urlsplit(url)
         _ = parsed.port  # Access validates the port range and syntax.
         if parsed.scheme in {"http", "https"} and parsed.hostname and parsed.username is None:
-            return urldefrag(url).url
+            return url.partition("#")[0]
     except ValueError:
         pass
     return ""

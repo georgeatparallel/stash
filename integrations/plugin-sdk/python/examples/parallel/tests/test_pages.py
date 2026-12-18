@@ -1,7 +1,7 @@
 import hashlib
 import unittest
 
-from stash_source_parallel.pages import fetched_pages, filename
+from stash_source_parallel.pages import fetched_pages, filename, page_id
 
 
 class FilenameTest(unittest.TestCase):
@@ -23,6 +23,12 @@ class FilenameTest(unittest.TestCase):
         self.assertEqual(len(names), len(paths))
         for name in names:
             self.assertRegex(name, r"^example-org-home-[a-f0-9]{16}\.md$")
+
+    def test_fragment_removal_preserves_the_exact_url_prefix(self):
+        for url in ("HTTPS://example.org/a", "https://example.org/a?"):
+            with self.subTest(url=url):
+                self.assertEqual(page_id(url + "#section"), url)
+                self.assertEqual(page_id(url), url)
 
     def test_readable_slug_keeps_original_url_identity(self):
         url = "https://docs.example.org/api/index.md?version=2"

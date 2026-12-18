@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "stash-source-parallel"
+version = "0.3.0"
+description = "Search the web with Parallel and reuse cited pages across Strands Stash sessions"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Parallel Web Systems" }]
+keywords = ["strands", "stash", "web-search", "parallel", "mcp"]
+dependencies = [
+    "strands-stash-plugin>=0.1.1,<0.2",
+    "mcp>=2.3,<3",
+    "httpx2>=2.18,<3",
+]
+
+[project.scripts]
+stash-source-parallel = "stash_source_parallel.plugin:main"
+
+[project.urls]
+Homepage = "https://parallel.ai"
+"Parallel MCP" = "https://docs.parallel.ai/integrations/mcp/programmatic-use"
+"Stash plugins" = "https://strandsagents.com/docs/user-guide/stash/sources/plugin/"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
+
+[tool.ruff]
+line-length = 100

@@ -155,8 +155,8 @@ plugin gets only `env` and a few variables of the daemon, such as `PATH` and
 ## Try it
 
 [`examples/notes.py`](https://github.com/strands-agents/stash/blob/main/integrations/plugin-sdk/python/examples/notes.py)
-serves the Markdown files of one folder with `@plugin.list`, `@plugin.get`,
-and `@plugin.ingest`. It needs no other package:
+serves local Markdown files with `@plugin.list`, `@plugin.get` and
+`@plugin.ingest` without extra dependencies.
 
 ```toml
 [sources.notes]
@@ -167,4 +167,7 @@ settings = { root = "~/notes" }
 env      = { PYTHONPATH = "/path/to/integrations/plugin-sdk/python/src" }
 ```
 
-Run the tests with `python3 -m unittest discover -s tests`.
+[Parallel](https://github.com/strands-agents/stash/tree/main/integrations/plugin-sdk/python/examples/parallel)
+saves web pages as Markdown.
+
+Test with `python3 -m unittest discover -s tests`.
